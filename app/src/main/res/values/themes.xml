@@ -1,10 +1,7 @@
 <resources>
-    <style name="Theme.PhoneESP32" parent="Theme.Material3.Dark.NoActionBar">
+    <style name="Theme.PhoneESP32" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/navy</item>
-        <item name="colorPrimary">@color/blue</item>
-        <item name="colorOnPrimary">@android:color/white</item>
         <item name="android:statusBarColor">@color/navy</item>
     </style>
-    <color name="navy">#050B1A</color>
-    <color name="blue">#0A66E8</color>
+    <color name="navy">#030814</color>
 </resources>

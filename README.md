@@ -1,24 +1,19 @@
-# PhoneESP32 0.1
+# PhoneESP32 0.2
 
-Status: see the Actions tab for the latest APK build. The app has not yet been tested on a device.
+See the Actions tab for build status. Not yet tested on a device.
 
 ## Included
-- GPIO 0-39 simulator (INPUT/OUTPUT, HIGH/LOW, PWM; 34-39 input only)
-- Sensor readings with a live graph
-- ZIP / single-file import through Android's file picker
-- Project tree, new/rename/delete
-- Editor with C/C++ highlighting, find, replace all
-- platformio.ini viewer and a keyword-based RF safety check
+- Jetpack Compose dark UI; last session is restored
+- Projects: ZIP, file and folder import, tree, search, rename, delete, ZIP export, project summary, RF keyword check
+- Editor: tabs, line numbers, highlighting, find/replace, brace indent, autosave
+- Simulated GPIO, IoT dashboard and a local HTTP dashboard
+- Wi-Fi status and scans, BLE scan/connect/read/write/subscribe, receive-only signal view
+- Hotspot compatibility check, sensors, GPS, battery, USB serial terminal
 
 ## Not built yet
-Wi-Fi tools and web server, Bluetooth, GPS, scripting, IoT dashboard, data logging, settings,
-code completion, error highlighting, file tabs, dependency checking, folder import,
-firmware compilation, firmware export, USB flashing.
+Firmware compilation and flashing, running scripts, WebSocket, USB SDR/spectrum, true Wi-Fi repeating,
+code completion and error highlighting, custom dashboard layouts, Room database.
 
 ## Install
-1. Open the Actions tab and the latest successful "Build APK" run.
-2. Download the `PhoneESP32-apks` artifact and unzip it.
-3. Open `app-release.apk` (or `app-debug.apk`) and allow installing from that source.
-
-The release APK is signed with a debug key, which changes between CI runs, so uninstall
-the old version before installing a new one (this deletes imported projects).
+Open the Actions tab, download `PhoneESP32-apks` from the latest successful run and open `app-release.apk`.
+If 0.1 is installed, uninstall it first (its signing key was different).

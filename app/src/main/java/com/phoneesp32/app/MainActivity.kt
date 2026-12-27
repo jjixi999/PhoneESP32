@@ -1,447 +1,298 @@
 package com.phoneesp32.app
 
-import android.content.Context
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Typeface
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
-import android.net.Uri
 import android.os.Bundle
-import android.provider.OpenableColumns
-import android.text.Editable
-import android.text.InputType
-import android.text.Spannable
-import android.text.TextWatcher
-import android.text.style.ForegroundColorSpan
-import android.view.Gravity
-import android.view.View
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.SeekBar
-import android.widget.TextView
-import android.widget.Toast
-import androidx.activity.OnBackPressedCallback
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
-import com.google.android.material.button.MaterialButton
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.materialswitch.MaterialSwitch
-import java.io.File
+import android.os.Handler
+import android.os.Looper
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.SecureRandom
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-private const val CYAN = 0xFF22D3EE.toInt()
-private const val GREEN = 0xFF22C55E.toInt()
+/** Virtual GPIO state. Changes are saved and restored automatically. */
+class Board(private val store: Store) {
+    val pins = List(40) { Pin(it) }
+    var version by mutableIntStateOf(0)
+        private set
 
-class MainActivity : AppCompatActivity() {
-    private val pins = List(40) { Pin(it) }
-    private val projects by lazy { File(filesDir, "projects").apply { mkdirs() } }
-    private var back: (() -> Unit)? = null
-    private var listener: SensorEventListener? = null
-    private var sensorRestart: (() -> Unit)? = null
-    private var editor: EditText? = null
-    private var editing: File? = null
-    private var saved = ""
-
-    private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) importUri(uri)
-    }
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                back?.invoke() ?: finish()
-            }
-        })
-        home()
-    }
-
-    override fun onPause() {
-        super.onPause()
-        unregisterSensor()
-        // Keep edits if Android reclaims the app in the background.
-        save()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        sensorRestart?.invoke()
-    }
-
-    // ---------- UI helpers ----------
-
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-
-    private fun screen(title: String, parent: (() -> Unit)?, build: LinearLayout.() -> Unit) {
-        save()
-        unregisterSensor()
-        sensorRestart = null
-        editor = null
-        editing = null
-        back = parent
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(32))
-        }
-        body.text(title, 24f, CYAN)
-        if (parent != null) body.button("← Back") { parent() }
-        body.build()
-        val scroll = ScrollView(this).apply {
-            fitsSystemWindows = true
-            addView(body)
-        }
-        setContentView(scroll)
-    }
-
-    private fun LinearLayout.text(value: String, size: Float = 15f, color: Int = Color.WHITE) =
-        TextView(context).also {
-            it.text = value
-            it.textSize = size
-            it.setTextColor(color)
-            it.setPadding(0, dp(6), 0, dp(6))
-            addView(it)
-        }
-
-    private fun LinearLayout.button(label: String, action: () -> Unit) =
-        MaterialButton(context).also {
-            it.text = label
-            it.isAllCaps = false
-            it.setOnClickListener { action() }
-            addView(it, LinearLayout.LayoutParams(-1, -2))
-        }
-
-    private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-
-    private fun ask(title: String, initial: String = "", done: (String) -> Unit) {
-        val input = EditText(this).apply { setText(initial) }
-        MaterialAlertDialogBuilder(this).setTitle(title).setView(input)
-            .setPositiveButton("OK") { _, _ -> done(input.text.toString().trim()) }
-            .setNegativeButton("Cancel", null).show()
-    }
-
-    private fun confirm(title: String, done: () -> Unit) {
-        MaterialAlertDialogBuilder(this).setTitle(title)
-            .setPositiveButton("Delete") { _, _ -> done() }
-            .setNegativeButton("Cancel", null).show()
-    }
-
-    private fun attempt(action: () -> Unit) {
-        runCatching(action).onFailure { toast(it.message ?: "Operation failed") }
-    }
-
-    // ---------- Home ----------
-
-    private fun home(): Unit = screen("PhoneESP32", null) {
-        text("Virtual GPIO is simulated. Your phone has no ESP32 pins.", color = GREEN)
-        button("Projects") { projectList() }
-        button("GPIO simulator") { gpio() }
-        button("Sensors") { sensors() }
-    }
-
-    // ---------- GPIO ----------
-
-    private fun gpio(): Unit = screen("GPIO simulator", ::home) {
-        text("SIMULATION ONLY: no real voltage is produced.", color = GREEN)
-        pins.forEach { pin ->
-            val status = text("")
-            val mode = MaterialSwitch(context).apply { text = "OUTPUT" }
-            val level = MaterialSwitch(context).apply { text = "HIGH" }
-            val bar = SeekBar(context).apply { max = 255 }
-            var syncing = false
-            fun refresh() {
-                syncing = true
-                mode.isChecked = pin.output
-                mode.isEnabled = !pin.inputOnly
-                level.isChecked = pin.high
-                bar.progress = pin.duty
-                bar.isEnabled = pin.output
-                status.text = "GPIO ${pin.number}  ${if (pin.high) "●" else "○"}  " +
-                    (if (pin.output) "OUTPUT, PWM ${pin.duty}/255" else "INPUT (HIGH switch simulates a signal)")
-                status.setTextColor(if (pin.high) GREEN else Color.LTGRAY)
-                syncing = false
-            }
-            mode.setOnCheckedChangeListener { _, on -> if (!syncing) { pin.setOutput(on); refresh() } }
-            level.setOnCheckedChangeListener { _, on ->
-                if (!syncing) { if (pin.output) pin.write(on) else pin.drive(on); refresh() }
-            }
-            bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar, value: Int, user: Boolean) {
-                    if (user) { pin.pwm(value); refresh() }
-                }
-                override fun onStartTrackingTouch(s: SeekBar) {}
-                override fun onStopTrackingTouch(s: SeekBar) {}
-            })
-            addView(mode)
-            addView(level)
-            addView(bar)
-            refresh()
+    init {
+        store.get("pins").forEach { entry ->
+            val (n, duty) = entry.split(':').map { it.toInt() }
+            pins[n].setOutput(true)
+            pins[n].pwm(duty)
         }
     }
 
-    // ---------- Sensors ----------
-
-    private fun unregisterSensor() {
-        listener?.let { (getSystemService(Context.SENSOR_SERVICE) as SensorManager).unregisterListener(it) }
-        listener = null
+    fun change(action: () -> Unit) {
+        action()
+        version++
+        store.put("pins", pins.filter { it.output }.map { "${it.number}:${it.duty}" }.toSet())
     }
+}
 
-    private fun sensors(): Unit = screen("Sensors", ::home) {
-        val manager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
-        val wanted = listOf(
-            "Accelerometer (m/s²)" to Sensor.TYPE_ACCELEROMETER,
-            "Gyroscope (rad/s)" to Sensor.TYPE_GYROSCOPE,
-            "Magnetometer (µT)" to Sensor.TYPE_MAGNETIC_FIELD,
-            "Proximity (cm)" to Sensor.TYPE_PROXIMITY,
-            "Light (lux)" to Sensor.TYPE_LIGHT,
-            "Pressure (hPa)" to Sensor.TYPE_PRESSURE,
-            "Ambient temperature (°C)" to Sensor.TYPE_AMBIENT_TEMPERATURE,
-            "Humidity (%)" to Sensor.TYPE_RELATIVE_HUMIDITY
-        )
-        val reading = text("Choose a sensor")
-        val graph = Graph(context)
-        addView(graph, LinearLayout.LayoutParams(-1, dp(160)))
-        wanted.forEach { (name, type) ->
-            val sensor = manager.getDefaultSensor(type)
-            if (sensor == null) {
-                text("$name: not on this phone", color = Color.GRAY)
-            } else button(name) {
-                unregisterSensor()
-                graph.clear()
-                val start = {
-                    unregisterSensor()
-                    val l = object : SensorEventListener {
-                        override fun onSensorChanged(e: SensorEvent) {
-                            val n = if (e.values.size >= 3 && type != Sensor.TYPE_PRESSURE) 3 else 1
-                            reading.text = "$name\n" + e.values.take(n).joinToString("   ") { "%.2f".format(it) }
-                            graph.add(e.values[0])
-                        }
-                        override fun onAccuracyChanged(s: Sensor, a: Int) {}
-                    }
-                    listener = l
-                    manager.registerListener(l, sensor, SensorManager.SENSOR_DELAY_UI)
-                    Unit
-                }
-                sensorRestart = start
-                start()
-            }
-        }
-        text("The graph shows the first value (X axis for motion sensors).", 12f, Color.GRAY)
-    }
+/** Small HTTP dashboard for the virtual pins. Requires the random key in the URL. Runs only while the app is open. */
+class WebServer(private val board: Board) {
+    private val main = Handler(Looper.getMainLooper())
+    private var socket: ServerSocket? = null
+    var address by mutableStateOf<String?>(null)
+    var message by mutableStateOf("")
 
-    // ---------- Projects ----------
-
-    private fun importUri(uri: Uri) {
-        var name = "import"
-        contentResolver.query(uri, null, null, null, null)?.use {
-            val column = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (it.moveToFirst() && column >= 0) name = it.getString(column)
-        }
-        val isZip = name.endsWith(".zip", true)
-        var dest = File(projects, File(name).nameWithoutExtension.ifBlank { "project" })
-        var i = 2
-        val base = dest.name
-        while (dest.exists()) dest = File(projects, "$base-${i++}")
-        toast("Importing…")
-        thread {
-            val result = runCatching {
-                contentResolver.openInputStream(uri)!!.use { input ->
-                    if (isZip) Zips.extract(input, dest)
-                    else {
-                        dest.mkdirs()
-                        Projects.child(dest, name).outputStream().use { input.copyTo(it) }
-                        1
-                    }
+    fun start() {
+        stop()
+        runCatching {
+            val server = ServerSocket(8080)
+            val key = ByteArray(8).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+            socket = server
+            val ip = NetworkInterface.getNetworkInterfaces().toList().filter { it.name.startsWith("wlan") || it.name.startsWith("ap") }
+                .flatMap { it.inetAddresses.toList() }.firstOrNull { it is Inet4Address }?.hostAddress ?: "127.0.0.1"
+            address = "http://$ip:8080/?key=$key"
+            message = ""
+            thread(isDaemon = true) {
+                while (!server.isClosed) {
+                    val client = runCatching { server.accept() }.getOrNull() ?: continue
+                    thread(isDaemon = true) { runCatching { client.use { serve(it, key) } } }
                 }
             }
-            runOnUiThread {
-                result.onSuccess { toast("Imported $it file(s)"); projectList() }
-                    .onFailure { dest.deleteRecursively(); toast("Import failed: ${it.message}") }
-            }
+        }.onFailure { message = "Server failed: ${it.message}" }
+    }
+
+    fun stop() {
+        runCatching { socket?.close() }
+        socket = null
+        address = null
+    }
+
+    private fun serve(client: Socket, key: String) {
+        client.soTimeout = 5000
+        val line = client.getInputStream().bufferedReader().readLine() ?: return
+        val parts = line.split(' ')
+        if (parts.size < 2) return
+        val path = parts[1].substringBefore('?')
+        val query = parts[1].substringAfter('?', "").split('&').associate { it.substringBefore('=') to it.substringAfter('=', "") }
+        fun reply(code: String, type: String, body: String) {
+            val bytes = body.toByteArray()
+            val out = client.getOutputStream()
+            out.write("HTTP/1.1 $code\r\nContent-Type: $type; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+            out.write(bytes)
+            out.flush()
         }
-    }
-
-    private fun projectList() {
-        screen("Projects", ::home) {
-            button("Import ZIP or file") { picker.launch(arrayOf("*/*")) }
-            button("New project") {
-                ask("Project name") { name ->
-                    attempt {
-                        val dir = Projects.child(projects, name)
-                        require(dir.mkdirs()) { "Already exists" }
-                        projectList()
-                    }
-                }
-            }
-            projects.listFiles().orEmpty().filter { it.isDirectory }.sorted().forEach { dir ->
-                button("📁 ${dir.name}") { explorer(dir) }
-            }
+        if (query["key"] != key) return reply("403 Forbidden", "text/plain", "Wrong or missing key")
+        if (parts[0] == "POST" && path.startsWith("/api/pins/")) {
+            val pin = path.substringAfterLast('/').toIntOrNull()?.let { board.pins.getOrNull(it) }
+                ?: return reply("404 Not Found", "text/plain", "No such pin")
+            val high = query["high"] == "1"
+            val done = CountDownLatch(1)
+            main.post { board.change { if (!pin.output) pin.setOutput(true); pin.write(high) }; done.countDown() }
+            done.await(2, TimeUnit.SECONDS)
         }
-    }
-
-    private fun explorer(root: File) {
-        screen(root.name, ::projectList) {
-            button("Inspect configuration and RF safety") { inspect(root) }
-            button("New file") {
-                ask("File path, e.g. src/main.cpp") { path ->
-                    attempt {
-                        val file = Projects.child(root, path)
-                        file.parentFile?.mkdirs()
-                        require(file.createNewFile()) { "Already exists" }
-                        explorer(root)
-                    }
-                }
-            }
-            button("Delete project") {
-                confirm("Delete ${root.name}?") { root.deleteRecursively(); projectList() }
-            }
-            text("Tap to open. Long-press to rename or delete.", 12f, Color.GRAY)
-            val files = Projects.tree(root)
-            files.take(500).forEach { file ->
-                val path = file.relativeTo(root).path
-                val item = button((if (file.isDirectory) "📁 " else "📄 ") + path) {
-                    if (file.isFile) open(root, file)
-                }
-                item.setOnLongClickListener { manage(root, file); true }
-            }
-            if (files.size > 500) text("Only the first 500 entries are shown.")
+        if (path.startsWith("/api/")) {
+            val json = board.pins.joinToString(",", "[", "]") { "{\"pin\":${it.number},\"output\":${it.output},\"high\":${it.high},\"duty\":${it.duty}}" }
+            return reply("200 OK", "application/json", json)
         }
+        reply("200 OK", "text/html", PAGE)
     }
+}
 
-    private fun manage(root: File, file: File) {
-        MaterialAlertDialogBuilder(this).setTitle(file.name)
-            .setItems(arrayOf("Rename", "Delete")) { _, which ->
-                if (which == 0) ask("New name", file.name) { name ->
-                    attempt {
-                        require('/' !in name) { "Name cannot contain /" }
-                        val target = Projects.child(file.parentFile!!, name)
-                        require(!target.exists() && file.renameTo(target)) { "Rename failed" }
-                        explorer(root)
-                    }
-                } else confirm("Delete ${file.name}?") { file.deleteRecursively(); explorer(root) }
-            }.show()
-    }
+private const val PAGE = """<!doctype html><meta name="viewport" content="width=device-width">
+<style>body{background:#030814;color:#fff;font:16px sans-serif}button{margin:4px;padding:12px;width:90px;border-radius:10px}.on{background:#22c55e}</style>
+<h2>PhoneESP32 virtual GPIO</h2><p>Simulated pins only.</p><div id="p"></div>
+<script>const q=location.search;async function load(u,m){const r=await fetch(u||'/api/pins'+q,{method:m||'GET'});const d=await r.json();
+p.innerHTML='';d.slice(0,34).forEach(x=>{const b=document.createElement('button');b.textContent='GPIO '+x.pin;b.className=x.high?'on':'';
+b.onclick=()=>load('/api/pins/'+x.pin+q+'&high='+(x.high?0:1),'POST');p.appendChild(b)})}load();setInterval(load,3000)</script>"""
 
-    private fun inspect(root: File): Unit = screen("Inspector", { explorer(root) }) {
-        val inis = Projects.tree(root).filter { it.name == "platformio.ini" }
-        if (inis.isEmpty()) text("No platformio.ini found.")
-        inis.forEach { file ->
-            text(file.relativeTo(root).path, 18f, CYAN)
-            attempt {
-                PlatformIni.parse(file.readText()).forEach { (section, values) ->
-                    text("[$section]", color = GREEN)
-                    values.forEach { (k, v) -> text("$k = $v", 13f) }
-                }
+@Composable
+fun ServerPanel(server: WebServer) = Panel {
+    Text("Local web dashboard", color = Cyan)
+    val address = server.address
+    if (address != null) Text(address, color = Green)
+    Action(if (address == null) "Start web server" else "Stop web server") { if (address == null) server.start() else server.stop() }
+    Note("Anyone on your network with this link can switch the virtual pins. Plain HTTP; use on trusted networks. WebSocket is not supported yet.")
+    if (server.message.isNotEmpty()) Note(server.message)
+}
+
+@Composable
+private fun PinList(board: Board) {
+    val version = board.version
+    board.pins.forEach { pin ->
+        Panel {
+            // Reading version keeps each card in step with the pin it shows.
+            val state = version.let { Triple(pin.output, pin.high, pin.duty) }
+            val (output, high, duty) = state
+            Text("GPIO ${pin.number} ${if (high) "● HIGH" else "○ LOW"}", color = if (high) Green else Cyan, fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (pin.inputOnly) "Input only  " else "Output  ")
+                Switch(output, { on -> board.change { pin.setOutput(on) } }, enabled = !pin.inputOnly)
+                Text("   High  ")
+                Switch(high, { on -> board.change { if (pin.output) pin.write(on) else pin.drive(on) } })
             }
-        }
-        text("RF safety check", 18f, CYAN)
-        attempt {
-            val found = RfScan.scan(root)
-            if (found.isEmpty()) text("No known transmit-abuse keywords. This is not proof the code is safe.")
-            found.forEach { text("⚠ ${it.file}:${it.line} ${it.reason}", color = 0xFFF87171.toInt()) }
-        }
-    }
-
-    // ---------- Editor ----------
-
-    private fun save() {
-        val view = editor ?: return
-        val file = editing ?: return
-        val now = view.text.toString()
-        if (now != saved && file.exists()) attempt { file.writeText(now); saved = now }
-    }
-
-    private fun open(root: File, file: File) {
-        if (file.length() > 200_000) return toast("File is too large to edit (200 KB limit)")
-        val content = runCatching { file.readText() }.getOrNull()
-        if (content == null || '\u0000' in content || '\uFFFD' in content) return toast("Not a UTF-8 text file")
-        screen(file.name, { explorer(root) }) {
-            val input = EditText(context).apply {
-                setText(content)
-                typeface = Typeface.MONOSPACE
-                textSize = 13f
-                gravity = Gravity.TOP
-                setHorizontallyScrolling(true)
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                    InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            }
-            button("Save") { save(); toast("Saved") }
-            button("Find next") {
-                ask("Find") { query ->
-                    val all = input.text.toString()
-                    var at = all.indexOf(query, input.selectionEnd)
-                    if (at < 0) at = all.indexOf(query)
-                    if (at < 0 || query.isEmpty()) toast("Not found")
-                    else { input.requestFocus(); input.setSelection(at, at + query.length) }
-                }
-            }
-            button("Replace all") {
-                ask("Find") { query ->
-                    if (query.isNotEmpty()) ask("Replace with") { new ->
-                        input.setText(input.text.toString().replace(query, new))
-                    }
-                }
-            }
-            addView(input, LinearLayout.LayoutParams(-1, -2))
-            editor = input
-            editing = file
-            saved = content
-            if (file.extension.lowercase() in listOf("c", "cpp", "h", "hpp", "ino")) {
-                highlight(input.text)
-                input.addTextChangedListener(object : TextWatcher {
-                    override fun afterTextChanged(s: Editable) = highlight(s)
-                    override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                    override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                })
-            }
-        }
-    }
-
-    private val syntax = listOf(
-        Regex("\\b(void|int|char|float|double|bool|long|const|static|if|else|for|while|return|class|struct)\\b") to CYAN,
-        Regex("\\b\\d+\\b") to 0xFFFBBF24.toInt(),
-        Regex("\"[^\"\\n]*\"") to 0xFFF9A8D4.toInt(),
-        Regex("(?m)^\\s*#\\w+") to 0xFFC084FC.toInt(),
-        Regex("//[^\\n]*") to 0xFF64748B.toInt()
-    )
-
-    private fun highlight(s: Editable) {
-        s.getSpans(0, s.length, ForegroundColorSpan::class.java).forEach { s.removeSpan(it) }
-        if (s.length > 30_000) return // avoid lag on large files
-        syntax.forEach { (regex, color) ->
-            regex.findAll(s).forEach {
-                s.setSpan(ForegroundColorSpan(color), it.range.first, it.range.last + 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            if (output) {
+                Text("PWM $duty/255", fontSize = 12.sp)
+                Slider(duty.toFloat(), { v -> board.change { pin.pwm(v.toInt()) } }, valueRange = 0f..255f)
             }
         }
     }
 }
 
-class Graph(context: Context) : View(context) {
-    private val values = ArrayDeque<Float>()
-    private val paint = Paint().apply { color = CYAN; strokeWidth = 4f; isAntiAlias = true }
+class MainActivity : ComponentActivity() {
+    private lateinit var store: Store
+    private lateinit var workspace: Workspace
+    private lateinit var board: Board
+    private lateinit var server: WebServer
+    private lateinit var wifi: WifiTools
+    private lateinit var ble: Ble
+    private lateinit var usb: Usb
+    private var screen by mutableStateOf("home")
 
-    fun add(v: Float) {
-        values.addLast(v)
-        if (values.size > 100) values.removeFirst()
-        invalidate()
-    }
-
-    fun clear() {
-        values.clear()
-        invalidate()
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        if (values.size < 2) return
-        val min = values.minOf { it }
-        val range = (values.maxOf { it } - min).coerceAtLeast(0.001f)
-        fun y(v: Float) = height - 4 - (v - min) / range * (height - 8)
-        for (i in 1 until values.size) {
-            canvas.drawLine((i - 1) * width / 99f, y(values[i - 1]), i * width / 99f, y(values[i]), paint)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        store = Store(this)
+        workspace = Workspace(this, store)
+        board = Board(store)
+        server = WebServer(board)
+        wifi = WifiTools(this, store)
+        ble = Ble(this, store)
+        usb = Usb(this, store)
+        // Restore the last session.
+        val prefs = getSharedPreferences("session", MODE_PRIVATE)
+        screen = prefs.getString("screen", "home")!!
+        prefs.getString("project", null)?.let { java.io.File(it).takeIf { f -> f.isDirectory }?.let { f -> workspace.project = f } }
+        prefs.getString("file", null)?.let { java.io.File(it).takeIf { f -> f.isFile }?.let { f -> workspace.open(f) } }
+        setContent {
+            AppTheme {
+                Surface(Modifier.fillMaxSize(), color = Navy) {
+                    Box(Modifier.safeDrawingPadding()) { Content() }
+                }
+            }
         }
+    }
+
+    @Composable
+    private fun Content() {
+        val home = { screen = "home" }
+        BackHandler(screen != "home") { screen = "home" }
+        when (screen) {
+            "projects" -> ProjectsScreen(workspace, store, home) { screen = "editor" }
+            "editor" -> EditorScreen(workspace, store) { screen = "projects" }
+            "gpio" -> Page("GPIO (simulated)", home, store) {
+                Note("No real voltage is produced: the phone has no GPIO pins.")
+                PinList(board)
+            }
+            "wifi" -> WifiScreen(wifi, store, server, home)
+            "bluetooth" -> BluetoothScreen(ble, store, home)
+            "rf" -> RfScreen(wifi, ble, store, home)
+            "repeater" -> RepeaterScreen(store, home)
+            "sensors" -> SensorsScreen(store, home)
+            "usb" -> UsbScreen(usb, store, home)
+            "dashboard" -> Page("IoT Dashboard", home, store) {
+                val version = board.version
+                Panel {
+                    Text("Active virtual outputs", color = Cyan)
+                    val on = version.let { board.pins.filter { it.high } }
+                    Text(if (on.isEmpty()) "None" else on.joinToString { "GPIO ${it.number}" }, color = Green)
+                }
+                listOf(2, 4, 13, 14).forEach { n ->
+                    val pin = board.pins[n]
+                    Panel {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("💡 LED on GPIO $n   ")
+                            Switch(version.let { pin.high }, { on -> board.change { if (!pin.output) pin.setOutput(true); pin.write(on) } })
+                        }
+                    }
+                }
+                ServerPanel(server)
+            }
+            "settings" -> Page("Settings", home, store) {
+                Panel {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Automatic saving  ")
+                        Switch(store.autosave, { store.enableAutosave(it) })
+                    }
+                    Note("Covers editor changes, virtual pins, saved BLE devices and logs. Imports and file operations are always saved.")
+                }
+                Action("Clear Wi-Fi, Bluetooth and USB logs") { store.clearLogs() }
+                Note("The app never asks for or stores Wi-Fi passwords. To back up a project, open it and tap Export ZIP.")
+            }
+            else -> HomeScreen()
+        }
+    }
+
+    @Composable
+    private fun HomeScreen() = Page("PhoneESP32", null, store) {
+        Panel {
+            Text("✅ Ready to develop", color = Green, fontSize = 18.sp)
+            Note("Your phone is the controller. External hardware is optional.")
+        }
+        val items = listOf(
+            Triple("📂", "Projects", "projects"), Triple("</>", "Code Editor", "editor"), Triple("🔲", "GPIO", "gpio"),
+            Triple("📶", "Wi-Fi", "wifi"), Triple("🔵", "Bluetooth", "bluetooth"), Triple("📡", "RF Monitor", "rf"),
+            Triple("🔁", "Repeater", "repeater"), Triple("📈", "Sensors", "sensors"), Triple("🔌", "USB OTG", "usb"),
+            Triple("📊", "IoT Dashboard", "dashboard"), Triple("⚙️", "Settings", "settings")
+        )
+        items.chunked(3).forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { (icon, label, target) ->
+                    Box(Modifier.weight(1f).clickable { screen = target }) {
+                        Panel {
+                            Column(Modifier.fillMaxWidth().height(72.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                                Text(icon, fontSize = 24.sp, color = Cyan)
+                                Text(label, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+                repeat(3 - row.size) { Box(Modifier.weight(1f)) }
+            }
+        }
+        TextButton({ screen = "projects" }) { Text("Import an ESP32 project →", color = Cyan) }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (store.autosave) workspace.saveAll()
+        ble.stopScan()
+        getSharedPreferences("session", MODE_PRIVATE).edit()
+            .putString("screen", screen)
+            .putString("project", workspace.project?.path)
+            .putString("file", workspace.current?.file?.path)
+            .apply()
+    }
+
+    override fun onDestroy() {
+        server.stop()
+        ble.disconnect()
+        usb.close()
+        super.onDestroy()
     }
 }
