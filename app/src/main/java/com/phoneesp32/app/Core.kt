@@ -2,7 +2,10 @@ package com.phoneesp32.app
 
 import java.io.File
 import java.io.InputStream
+import java.io.OutputStream
+import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 /** Pure Kotlin logic (no Android imports) so it can be tested on any JVM. */
 
@@ -79,6 +82,18 @@ object Zips {
         require(count > 0) { "Not a ZIP file, or it is empty" }
         return count
     }
+
+    /** Writes the project folder, including its name, into a ZIP. */
+    fun create(root: File, out: OutputStream) {
+        ZipOutputStream(out).use { zip ->
+            root.walkTopDown().filter { it != root }.forEach { file ->
+                val name = root.name + "/" + file.relativeTo(root).invariantSeparatorsPath
+                zip.putNextEntry(ZipEntry(if (file.isDirectory) "$name/" else name))
+                if (file.isFile) file.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+        }
+    }
 }
 
 object PlatformIni {
@@ -140,4 +155,53 @@ object Projects {
     fun tree(root: File): List<File> =
         root.walkTopDown().onEnter { it.name != ".pio" && it.name != ".git" }
             .filter { it != root }.sortedBy { it.path }.toList()
+}
+
+object Analyze {
+    private val include = Regex("^\\s*#\\s*include\\s*[<\"]([^>\"]+)[>\"]")
+
+    fun summary(root: File): List<Pair<String, String>> {
+        val files = Projects.tree(root).filter { it.isFile }
+        val ext = files.map { it.extension.lowercase() }
+        val languages = listOfNotNull(
+            "Arduino sketch".takeIf { "ino" in ext },
+            "C++".takeIf { "cpp" in ext || "cc" in ext },
+            "C".takeIf { "c" in ext },
+            "Python".takeIf { "py" in ext }
+        )
+        val headers = files.filter { it.extension.lowercase() in setOf("h", "hpp") }.map { it.name }.toSet()
+        val includes = files.filter { it.extension.lowercase() in setOf("c", "cpp", "cc", "h", "hpp", "ino") && it.length() < 2_000_000 }
+            .flatMap { f -> f.readLines().mapNotNull { include.find(it)?.groupValues?.get(1) } }
+            .distinct().filter { it.substringAfterLast('/') !in headers }.sorted()
+        val deps = files.filter { it.name == "platformio.ini" }
+            .flatMap { PlatformIni.parse(it.readText()).values.mapNotNull { v -> v["lib_deps"] } }
+            .flatMap { it.split('\n', ',') }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        return listOf(
+            "Files" to files.size.toString(),
+            "Language" to languages.joinToString().ifEmpty { "Unknown" },
+            "External includes" to includes.joinToString().ifEmpty { "None found" },
+            "lib_deps" to deps.joinToString().ifEmpty { "None declared" }
+        )
+    }
+}
+
+object Format {
+    /** Re-indents C-like code by brace depth. Block comments are left untouched. */
+    fun indent(code: String): String {
+        var depth = 0
+        var comment = false
+        return code.split('\n').joinToString("\n") { raw ->
+            if (comment) {
+                if ("*/" in raw) comment = false
+                return@joinToString raw
+            }
+            val line = raw.trim()
+            val bare = line.replace(Regex("\"(\\\\.|[^\"\\\\])*\"|'(\\\\.|[^'\\\\])*'"), "").substringBefore("//")
+            if ("/*" in bare && "*/" !in bare) comment = true
+            val closing = line.startsWith("}")
+            val level = (depth - if (closing) 1 else 0).coerceAtLeast(0)
+            depth = (depth + bare.count { it == '{' } - bare.count { it == '}' }).coerceAtLeast(0)
+            if (line.isEmpty() || line.startsWith("#")) line else "    ".repeat(level) + line
+        }
+    }
 }
