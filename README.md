@@ -1,6 +1,10 @@
-# PhoneESP32 0.2
+# PhoneESP32 0.2 (preview)
 
-See the Actions tab for build status. Not yet tested on a device.
+An Android app for ESP32-style IoT development. Early preview: not yet tested on a real device.
+
+## Download
+Get `PhoneESP32-0.2.apk` from the [Releases page](https://github.com/jjixi999/PhoneESP32/releases), open it on your phone
+and allow installing from that source. Needs Android 8.0 or newer.
 
 ## Included
 - Jetpack Compose dark UI; last session is restored
@@ -14,6 +18,5 @@ See the Actions tab for build status. Not yet tested on a device.
 Firmware compilation and flashing, running scripts, WebSocket, USB SDR/spectrum, true Wi-Fi repeating,
 code completion and error highlighting, custom dashboard layouts, Room database.
 
-## Install
-Open the Actions tab, download `PhoneESP32-apks` from the latest successful run and open `app-release.apk`.
-If 0.1 is installed, uninstall it first (its signing key was different).
+## Responsible use
+This project is for development and receive-only monitoring. It does not jam, deauthenticate or disrupt networks.
