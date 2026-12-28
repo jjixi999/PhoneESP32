@@ -366,6 +366,6 @@ fun EditorScreen(ws: Workspace, store: Store, back: () -> Unit) {
                 }
             }
         }
-        Note("The app cannot compile or run ESP32 firmware yet. Export the project ZIP to build it elsewhere.")
+        Note("To build and install, export the project ZIP, then import it under USB OTG, Wi-Fi or Bluetooth.")
     }
 }

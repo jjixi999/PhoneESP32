@@ -7,7 +7,6 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +21,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -172,6 +173,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var wifi: WifiTools
     private lateinit var ble: Ble
     private lateinit var usb: Usb
+    private lateinit var pe: Pe32c
     private var screen by mutableStateOf("home")
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -184,6 +186,8 @@ class MainActivity : ComponentActivity() {
         wifi = WifiTools(this, store)
         ble = Ble(this, store)
         usb = Usb(this, store)
+        pe = Pe32c.get(applicationContext)
+        pe.releaseMonitor = { usb.close() }
         // Restore the last session.
         val prefs = getSharedPreferences("session", MODE_PRIVATE)
         screen = prefs.getString("screen", "home")!!
@@ -192,7 +196,14 @@ class MainActivity : ComponentActivity() {
         setContent {
             AppTheme {
                 Surface(Modifier.fillMaxSize(), color = Navy) {
+                    Backdrop(pe.settings.stripes)
                     Box(Modifier.safeDrawingPadding()) { Content() }
+                }
+                // Flashing must not be cut short by the screen sleeping.
+                val busy = pe.sessions.any { it.busy }
+                LaunchedEffect(busy) {
+                    if (busy) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 }
             }
         }
@@ -201,81 +212,50 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Content() {
         val home = { screen = "home" }
-        BackHandler(screen != "home") { screen = "home" }
-        when (screen) {
-            "projects" -> ProjectsScreen(workspace, store, home) { screen = "editor" }
-            "editor" -> EditorScreen(workspace, store) { screen = "projects" }
-            "gpio" -> Page("GPIO (simulated)", home, store) {
-                Note("No real voltage is produced: the phone has no GPIO pins.")
-                PinList(board)
-            }
-            "wifi" -> WifiScreen(wifi, store, server, home)
-            "bluetooth" -> BluetoothScreen(ble, store, home)
-            "rf" -> RfScreen(wifi, ble, store, home)
-            "repeater" -> RepeaterScreen(store, home)
-            "sensors" -> SensorsScreen(store, home)
-            "usb" -> UsbScreen(usb, store, home)
-            "dashboard" -> Page("IoT Dashboard", home, store) {
-                val version = board.version
-                Panel {
-                    Text("Active virtual outputs", color = Cyan)
-                    val on = version.let { board.pins.filter { it.high } }
-                    Text(if (on.isEmpty()) "None" else on.joinToString { "GPIO ${it.number}" }, color = Green)
+        val tools = { screen = "settings" }
+        val main = screen in listOf("home", "usb", "wifi", "bluetooth", "settings")
+        BackHandler(screen != "home") {
+            screen = when { main -> "home"; screen == "editor" -> "projects"; else -> "settings" }
+        }
+        key(screen) {
+            when (screen) {
+                "usb" -> UsbFirmwareScreen(pe.usb, pe.usbSession, store, home)
+                "wifi" -> WifiFirmwareScreen(pe.wifi, pe.wifiSession, pe.settings, store, home)
+                "bluetooth" -> BleFirmwareScreen(pe.ble, pe.bleSession, pe.settings, store, home)
+                "settings" -> SettingsScreen(pe.settings, pe.history, store, pe.sessions, home) { screen = it }
+                "projects" -> ProjectsScreen(workspace, store, tools) { screen = "editor" }
+                "editor" -> EditorScreen(workspace, store) { screen = "projects" }
+                "gpio" -> Page("GPIO (simulated)", tools, store) {
+                    Note("No real voltage is produced: the phone has no GPIO pins.")
+                    PinList(board)
                 }
-                listOf(2, 4, 13, 14).forEach { n ->
-                    val pin = board.pins[n]
+                "wifitool" -> WifiScreen(wifi, store, server, tools)
+                "bletool" -> BluetoothScreen(ble, store, tools)
+                "rf" -> RfScreen(wifi, ble, store, tools)
+                "repeater" -> RepeaterScreen(store, tools)
+                "sensors" -> SensorsScreen(store, tools)
+                "serial" -> UsbScreen(usb, store, tools)
+                "iot" -> Page("IoT Dashboard", tools, store) {
+                    val version = board.version
                     Panel {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("💡 LED on GPIO $n   ")
-                            Switch(version.let { pin.high }, { on -> board.change { if (!pin.output) pin.setOutput(true); pin.write(on) } })
-                        }
+                        Text("Active virtual outputs", color = Cyan)
+                        val on = version.let { board.pins.filter { it.high } }
+                        Text(if (on.isEmpty()) "None" else on.joinToString { "GPIO ${it.number}" }, color = Green)
                     }
-                }
-                ServerPanel(server)
-            }
-            "settings" -> Page("Settings", home, store) {
-                Panel {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Automatic saving  ")
-                        Switch(store.autosave, { store.enableAutosave(it) })
-                    }
-                    Note("Covers editor changes, virtual pins, saved BLE devices and logs. Imports and file operations are always saved.")
-                }
-                Action("Clear Wi-Fi, Bluetooth and USB logs") { store.clearLogs() }
-                Note("The app never asks for or stores Wi-Fi passwords. To back up a project, open it and tap Export ZIP.")
-            }
-            else -> HomeScreen()
-        }
-    }
-
-    @Composable
-    private fun HomeScreen() = Page("PhoneESP32", null, store) {
-        Panel {
-            Text("✅ Ready to develop", color = Green, fontSize = 18.sp)
-            Note("Your phone is the controller. External hardware is optional.")
-        }
-        val items = listOf(
-            Triple("📂", "Projects", "projects"), Triple("</>", "Code Editor", "editor"), Triple("🔲", "GPIO", "gpio"),
-            Triple("📶", "Wi-Fi", "wifi"), Triple("🔵", "Bluetooth", "bluetooth"), Triple("📡", "RF Monitor", "rf"),
-            Triple("🔁", "Repeater", "repeater"), Triple("📈", "Sensors", "sensors"), Triple("🔌", "USB OTG", "usb"),
-            Triple("📊", "IoT Dashboard", "dashboard"), Triple("⚙️", "Settings", "settings")
-        )
-        items.chunked(3).forEach { row ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { (icon, label, target) ->
-                    Box(Modifier.weight(1f).clickable { screen = target }) {
+                    listOf(2, 4, 13, 14).forEach { n ->
+                        val pin = board.pins[n]
                         Panel {
-                            Column(Modifier.fillMaxWidth().height(72.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                                Text(icon, fontSize = 24.sp, color = Cyan)
-                                Text(label, fontSize = 12.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("💡 LED on GPIO $n   ")
+                                Switch(version.let { pin.high }, { on -> board.change { if (!pin.output) pin.setOutput(true); pin.write(on) } })
                             }
                         }
                     }
+                    ServerPanel(server)
                 }
-                repeat(3 - row.size) { Box(Modifier.weight(1f)) }
+                else -> DashboardScreen { screen = it }
             }
         }
-        TextButton({ screen = "projects" }) { Text("Import an ESP32 project →", color = Cyan) }
     }
 
     override fun onStop() {
@@ -290,6 +270,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        // Firmware sessions live in Pe32c, so an install carries on if the activity is rebuilt.
         server.stop()
         ble.disconnect()
         usb.close()
