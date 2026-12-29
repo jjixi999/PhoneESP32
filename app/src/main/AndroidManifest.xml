@@ -19,6 +19,9 @@
         android:label="PhoneESP32"
         android:icon="@drawable/icon"
         android:theme="@style/Theme.PhoneESP32">
+        <meta-data android:name="project.created_by" android:value="Claude" />
+        <meta-data android:name="project.designed_by" android:value="ChatGPT" />
+        <meta-data android:name="project.trademark_owner" android:value="Shan Yamiguchi™" />
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"

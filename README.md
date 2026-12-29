@@ -2,6 +2,10 @@
 
 An Android app for ESP32-style IoT development. Early preview: not yet tested on a real device.
 
+## Trademark and attribution
+
+Created by Claude. Designed by ChatGPT. Owner and credited author: **Shan Yamiguchi**.
+
 ## Download
 Get `PhoneESP32-0.2.apk` from the [Releases page](https://github.com/jjixi999/PhoneESP32/releases), open it on your phone
 and allow installing from that source. Needs Android 8.0 or newer.
